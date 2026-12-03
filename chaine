@@ -3,45 +3,45 @@ using System.Collections.Generic;
 using System.Linq;
 
 // Adapte ce record à ta classe existante si tu en as déjà une.
-public sealed record Processus(long IdInstanceProcessus, long? IdInstanceProcessusParent, string IdCorrelation);
+public sealed record ProcessusBpm(long IdInstanceProcessus, long? IdInstanceProcessusParent, string IdCorrelation);
 
 /// <summary>
 /// Une chaîne de processus reconstruite en arbre à partir d'une liste reçue dans n'importe quel ordre.
 /// </summary>
-public sealed class ProcessusComplet
+public sealed class ProcessusCompletBpm
 {
-    private readonly Dictionary<long, Processus> _parId;
-    private readonly Dictionary<long, List<Processus>> _enfants;
+    private readonly Dictionary<long, ProcessusBpm> _parId;
+    private readonly Dictionary<long, List<ProcessusBpm>> _enfants;
     private readonly Dictionary<long, int> _niveau;
 
-    /// <summary>Processus racine (sans parent, ou dont le parent n'est pas dans la liste).</summary>
-    public Processus Tete { get; }
+    /// <summary>ProcessusBpm racine (sans parent, ou dont le parent n'est pas dans la liste).</summary>
+    public ProcessusBpm Tete { get; }
 
     /// <summary>Id de corrélation de la chaîne (celui de la tête ; les autres le partagent ou commencent par lui).</summary>
     public string IdCorrelation => Tete.IdCorrelation;
 
     /// <summary>Tous les processus de la chaîne, de la tête vers le bas (parcours en largeur).</summary>
-    public IReadOnlyList<Processus> Tous { get; }
+    public IReadOnlyList<ProcessusBpm> Tous { get; }
 
-    /// <summary>Processus sans enfant (le bas de chaque branche, quel que soit son niveau).</summary>
-    public IReadOnlyList<Processus> Feuilles { get; }
+    /// <summary>ProcessusBpm sans enfant (le bas de chaque branche, quel que soit son niveau).</summary>
+    public IReadOnlyList<ProcessusBpm> Feuilles { get; }
 
-    /// <summary>Processus situés au niveau le plus profond de TOUT l'arbre.</summary>
-    public IReadOnlyList<Processus> PlusProfonds { get; }
+    /// <summary>ProcessusBpm situés au niveau le plus profond de TOUT l'arbre.</summary>
+    public IReadOnlyList<ProcessusBpm> PlusProfonds { get; }
 
     /// <summary>
     /// Pour chaque branche (enfant direct de la tête), les processus du niveau le plus profond
     /// de CETTE branche. Chaque branche a son propre niveau maximal.
     /// </summary>
-    public IReadOnlyDictionary<Processus, IReadOnlyList<Processus>> PlusProfondsParBranche { get; }
+    public IReadOnlyDictionary<ProcessusBpm, IReadOnlyList<ProcessusBpm>> PlusProfondsParBranche { get; }
 
     /// <summary>Niveau maximal (0 = seulement la tête).</summary>
     public int ProfondeurMax { get; }
 
     public int Nombre => Tous.Count;
 
-    private ProcessusComplet(Processus tete, List<Processus> ordre,
-                             Dictionary<long, List<Processus>> enfants,
+    private ProcessusCompletBpm(ProcessusBpm tete, List<ProcessusBpm> ordre,
+                             Dictionary<long, List<ProcessusBpm>> enfants,
                              Dictionary<long, int> niveau)
     {
         Tete = tete;
@@ -59,14 +59,14 @@ public sealed class ProcessusComplet
 
     // ---------- Accès ----------
 
-    public Processus this[long idInstanceProcessus] => _parId[idInstanceProcessus];
+    public ProcessusBpm this[long idInstanceProcessus] => _parId[idInstanceProcessus];
 
     public bool Contient(long idInstanceProcessus) => _parId.ContainsKey(idInstanceProcessus);
 
-    public bool TryGet(long idInstanceProcessus, out Processus? processus) =>
+    public bool TryGet(long idInstanceProcessus, out ProcessusBpm? processus) =>
         _parId.TryGetValue(idInstanceProcessus, out processus);
 
-    public Processus? Parent(long idInstanceProcessus)
+    public ProcessusBpm? Parent(long idInstanceProcessus)
     {
         var p = _parId[idInstanceProcessus];
         return p.IdInstanceProcessusParent is { } idParent && _parId.TryGetValue(idParent, out var parent)
@@ -74,16 +74,16 @@ public sealed class ProcessusComplet
             : null;
     }
 
-    public IReadOnlyList<Processus> Enfants(long idInstanceProcessus) =>
-        _enfants.TryGetValue(idInstanceProcessus, out var liste) ? liste : Array.Empty<Processus>();
+    public IReadOnlyList<ProcessusBpm> Enfants(long idInstanceProcessus) =>
+        _enfants.TryGetValue(idInstanceProcessus, out var liste) ? liste : Array.Empty<ProcessusBpm>();
 
     public int Niveau(long idInstanceProcessus) => _niveau[idInstanceProcessus];
 
     /// <summary>Chemin tête → processus demandé.</summary>
-    public IReadOnlyList<Processus> CheminDepuisTete(long idInstanceProcessus)
+    public IReadOnlyList<ProcessusBpm> CheminDepuisTete(long idInstanceProcessus)
     {
-        var chemin = new List<Processus>();
-        Processus? courant = _parId[idInstanceProcessus];
+        var chemin = new List<ProcessusBpm>();
+        ProcessusBpm? courant = _parId[idInstanceProcessus];
         while (courant is not null)
         {
             chemin.Add(courant);
@@ -94,9 +94,9 @@ public sealed class ProcessusComplet
     }
 
     /// <summary>Tous les descendants d'un processus (sans lui-même).</summary>
-    public IEnumerable<Processus> Descendants(long idInstanceProcessus)
+    public IEnumerable<ProcessusBpm> Descendants(long idInstanceProcessus)
     {
-        var file = new Queue<Processus>(Enfants(idInstanceProcessus));
+        var file = new Queue<ProcessusBpm>(Enfants(idInstanceProcessus));
         while (file.Count > 0)
         {
             var p = file.Dequeue();
@@ -106,10 +106,10 @@ public sealed class ProcessusComplet
     }
 
     /// <summary>
-    /// Processus les plus profonds du sous-arbre d'un processus donné (lui-même s'il n'a pas d'enfant).
+    /// ProcessusBpm les plus profonds du sous-arbre d'un processus donné (lui-même s'il n'a pas d'enfant).
     /// Utilisable pour n'importe quel nœud, pas seulement les enfants directs de la tête.
     /// </summary>
-    public IReadOnlyList<Processus> PlusProfondsSousArbre(long idInstanceProcessus)
+    public IReadOnlyList<ProcessusBpm> PlusProfondsSousArbre(long idInstanceProcessus)
     {
         var sousArbre = Descendants(idInstanceProcessus).Prepend(_parId[idInstanceProcessus]).ToList();
         var max = sousArbre.Max(p => _niveau[p.IdInstanceProcessus]);
@@ -119,7 +119,7 @@ public sealed class ProcessusComplet
     // ---------- Construction ----------
 
     /// <summary>Construit la chaîne quand la liste en contient exactement une.</summary>
-    public static ProcessusComplet Construire(IEnumerable<Processus> processus)
+    public static ProcessusCompletBpm Construire(IEnumerable<ProcessusBpm> processus)
     {
         var chaines = Regrouper(processus);
         return chaines.Count == 1
@@ -129,15 +129,15 @@ public sealed class ProcessusComplet
     }
 
     /// <summary>Reconstruit toutes les chaînes présentes dans la liste (une par tête).</summary>
-    public static IReadOnlyList<ProcessusComplet> Regrouper(IEnumerable<Processus> processus)
+    public static IReadOnlyList<ProcessusCompletBpm> Regrouper(IEnumerable<ProcessusBpm> processus)
     {
-        var parId = new Dictionary<long, Processus>();
+        var parId = new Dictionary<long, ProcessusBpm>();
         foreach (var p in processus)
             if (!parId.TryAdd(p.IdInstanceProcessus, p))
                 throw new ArgumentException($"IdInstanceProcessus en double : {p.IdInstanceProcessus}");
 
-        var enfantsGlobal = new Dictionary<long, List<Processus>>();
-        var tetes = new List<Processus>();
+        var enfantsGlobal = new Dictionary<long, List<ProcessusBpm>>();
+        var tetes = new List<ProcessusBpm>();
 
         foreach (var p in parId.Values)
         {
@@ -151,19 +151,19 @@ public sealed class ProcessusComplet
             }
 
             if (!enfantsGlobal.TryGetValue(idParent, out var liste))
-                enfantsGlobal[idParent] = liste = new List<Processus>();
+                enfantsGlobal[idParent] = liste = new List<ProcessusBpm>();
             liste.Add(p);
         }
 
-        var resultat = new List<ProcessusComplet>();
+        var resultat = new List<ProcessusCompletBpm>();
         var visites = 0;
 
         foreach (var tete in tetes)
         {
-            var ordre = new List<Processus>();
-            var enfants = new Dictionary<long, List<Processus>>();
+            var ordre = new List<ProcessusBpm>();
+            var enfants = new Dictionary<long, List<ProcessusBpm>>();
             var niveau = new Dictionary<long, int> { [tete.IdInstanceProcessus] = 0 };
-            var file = new Queue<Processus>();
+            var file = new Queue<ProcessusBpm>();
             file.Enqueue(tete);
 
             while (file.Count > 0)
@@ -183,7 +183,7 @@ public sealed class ProcessusComplet
             }
 
             visites += ordre.Count;
-            resultat.Add(new ProcessusComplet(tete, ordre, enfants, niveau));
+            resultat.Add(new ProcessusCompletBpm(tete, ordre, enfants, niveau));
         }
 
         // Un processus jamais atteint depuis une tête fait forcément partie d'un cycle.
