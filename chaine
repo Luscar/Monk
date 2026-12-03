@@ -14,7 +14,7 @@ public sealed class ProcessusCompletBpm
     private readonly Dictionary<long, List<ProcessusBpm>> _enfants;
     private readonly Dictionary<long, int> _niveau;
 
-    /// <summary>ProcessusBpm racine (sans parent, ou dont le parent n'est pas dans la liste).</summary>
+    /// <summary>Processus de tête (IdInstanceProcessusParent null).</summary>
     public ProcessusBpm Tete { get; }
 
     /// <summary>Id de corrélation de la chaîne (celui de la tête ; les autres le partagent ou commencent par lui).</summary>
@@ -118,35 +118,38 @@ public sealed class ProcessusCompletBpm
 
     // ---------- Construction ----------
 
-    /// <summary>Construit la chaîne quand la liste en contient exactement une.</summary>
+    /// <summary>
+    /// Construit la chaîne à partir de la liste reçue (dans n'importe quel ordre).
+    /// La liste doit former UNE seule chaîne complète, sinon une exception est levée :
+    /// id en double, instance orpheline, aucune tête, plusieurs têtes ou cycle.
+    /// </summary>
     public static ProcessusCompletBpm Construire(IEnumerable<ProcessusBpm> processus)
     {
-        var chaines = Regrouper(processus);
-        return chaines.Count == 1
-            ? chaines[0]
-            : throw new InvalidOperationException(
-                $"Une seule chaîne attendue, {chaines.Count} trouvée(s).");
-    }
+        ArgumentNullException.ThrowIfNull(processus);
 
-    /// <summary>Reconstruit toutes les chaînes présentes dans la liste (une par tête).</summary>
-    public static IReadOnlyList<ProcessusCompletBpm> Regrouper(IEnumerable<ProcessusBpm> processus)
-    {
         var parId = new Dictionary<long, ProcessusBpm>();
         foreach (var p in processus)
             if (!parId.TryAdd(p.IdInstanceProcessus, p))
                 throw new ArgumentException($"IdInstanceProcessus en double : {p.IdInstanceProcessus}");
 
+        if (parId.Count == 0)
+            throw new ArgumentException("La liste de processus est vide.");
+
         var enfantsGlobal = new Dictionary<long, List<ProcessusBpm>>();
         var tetes = new List<ProcessusBpm>();
+        var orphelins = new List<ProcessusBpm>();
 
         foreach (var p in parId.Values)
         {
-            // Tête : pas de parent, ou parent absent de la liste reçue.
-            // Si ta source met 0 au lieu de null pour « pas de parent », 0 n'existera pas
-            // dans la liste et sera donc aussi traité comme une tête.
-            if (p.IdInstanceProcessusParent is not { } idParent || !parId.ContainsKey(idParent))
+            if (p.IdInstanceProcessusParent is not { } idParent)
             {
-                tetes.Add(p);
+                tetes.Add(p);                      // pas de parent : tête
+                continue;
+            }
+
+            if (!parId.ContainsKey(idParent))
+            {
+                orphelins.Add(p);                  // parent absent de la liste : orphelin
                 continue;
             }
 
@@ -155,42 +158,52 @@ public sealed class ProcessusCompletBpm
             liste.Add(p);
         }
 
-        var resultat = new List<ProcessusCompletBpm>();
-        var visites = 0;
+        if (orphelins.Count > 0)
+            throw new InvalidOperationException(
+                "Instance(s) orpheline(s), parent absent de la liste : " +
+                string.Join(", ", orphelins.Select(o =>
+                    $"{o.IdInstanceProcessus} (parent {o.IdInstanceProcessusParent})")));
 
-        foreach (var tete in tetes)
+        if (tetes.Count == 0)
+            throw new InvalidOperationException("Aucune tête trouvée : la liste contient un cycle.");
+
+        if (tetes.Count > 1)
+            throw new InvalidOperationException(
+                $"{tetes.Count} chaînes trouvées, une seule attendue. Têtes : " +
+                string.Join(", ", tetes.Select(t => t.IdInstanceProcessus)));
+
+        var tete = tetes[0];
+        var ordre = new List<ProcessusBpm>();
+        var enfants = new Dictionary<long, List<ProcessusBpm>>();
+        var niveau = new Dictionary<long, int> { [tete.IdInstanceProcessus] = 0 };
+        var file = new Queue<ProcessusBpm>();
+        file.Enqueue(tete);
+
+        while (file.Count > 0)
         {
-            var ordre = new List<ProcessusBpm>();
-            var enfants = new Dictionary<long, List<ProcessusBpm>>();
-            var niveau = new Dictionary<long, int> { [tete.IdInstanceProcessus] = 0 };
-            var file = new Queue<ProcessusBpm>();
-            file.Enqueue(tete);
+            var courant = file.Dequeue();
+            ordre.Add(courant);
 
-            while (file.Count > 0)
+            if (enfantsGlobal.TryGetValue(courant.IdInstanceProcessus, out var liste))
             {
-                var courant = file.Dequeue();
-                ordre.Add(courant);
-
-                if (enfantsGlobal.TryGetValue(courant.IdInstanceProcessus, out var liste))
+                enfants[courant.IdInstanceProcessus] = liste;
+                foreach (var e in liste)
                 {
-                    enfants[courant.IdInstanceProcessus] = liste;
-                    foreach (var e in liste)
-                    {
-                        niveau[e.IdInstanceProcessus] = niveau[courant.IdInstanceProcessus] + 1;
-                        file.Enqueue(e);
-                    }
+                    niveau[e.IdInstanceProcessus] = niveau[courant.IdInstanceProcessus] + 1;
+                    file.Enqueue(e);
                 }
             }
-
-            visites += ordre.Count;
-            resultat.Add(new ProcessusCompletBpm(tete, ordre, enfants, niveau));
         }
 
-        // Un processus jamais atteint depuis une tête fait forcément partie d'un cycle.
-        if (visites != parId.Count)
+        // Une instance jamais atteinte depuis la tête fait forcément partie d'un cycle
+        // (ex. A parent de B, B parent de A) : elle forme une 2e « chaîne » détachée.
+        if (ordre.Count != parId.Count)
+        {
+            var horsChaine = parId.Keys.Except(ordre.Select(p => p.IdInstanceProcessus));
             throw new InvalidOperationException(
-                $"Cycle détecté : {parId.Count - visites} processus inaccessibles depuis une tête.");
+                "Instance(s) détachée(s) de la tête (cycle) : " + string.Join(", ", horsChaine));
+        }
 
-        return resultat;
+        return new ProcessusCompletBpm(tete, ordre, enfants, niveau);
     }
 }
