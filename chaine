@@ -2,208 +2,70 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-// Adapte ce record à ta classe existante si tu en as déjà une.
 public sealed record ProcessusBpm(long IdInstanceProcessus, long? IdInstanceProcessusParent, string IdCorrelation);
 
-/// <summary>
-/// Une chaîne de processus reconstruite en arbre à partir d'une liste reçue dans n'importe quel ordre.
-/// </summary>
+/// <summary>Une chaîne de processus BPM reconstruite à partir d'une liste reçue dans n'importe quel ordre.</summary>
 public sealed class ProcessusCompletBpm
 {
     private readonly Dictionary<long, ProcessusBpm> _parId;
-    private readonly Dictionary<long, List<ProcessusBpm>> _enfants;
-    private readonly Dictionary<long, int> _niveau;
+    private readonly ILookup<long, ProcessusBpm> _enfants;
 
-    /// <summary>Processus de tête (IdInstanceProcessusParent null).</summary>
     public ProcessusBpm Tete { get; }
-
-    /// <summary>Id de corrélation de la chaîne (celui de la tête ; les autres le partagent ou commencent par lui).</summary>
     public string IdCorrelation => Tete.IdCorrelation;
+    public IReadOnlyCollection<ProcessusBpm> Tous => _parId.Values;
 
-    /// <summary>Tous les processus de la chaîne, de la tête vers le bas (parcours en largeur).</summary>
-    public IReadOnlyList<ProcessusBpm> Tous { get; }
-
-    /// <summary>ProcessusBpm sans enfant (le bas de chaque branche, quel que soit son niveau).</summary>
+    /// <summary>Processus sans enfant (le bas de chaque branche).</summary>
     public IReadOnlyList<ProcessusBpm> Feuilles { get; }
 
-    /// <summary>ProcessusBpm situés au niveau le plus profond de TOUT l'arbre.</summary>
-    public IReadOnlyList<ProcessusBpm> PlusProfonds { get; }
-
-    /// <summary>
-    /// Pour chaque branche (enfant direct de la tête), les processus du niveau le plus profond
-    /// de CETTE branche. Chaque branche a son propre niveau maximal.
-    /// </summary>
+    /// <summary>Pour chaque enfant direct de la tête : les processus du niveau le plus bas de sa branche.</summary>
     public IReadOnlyDictionary<ProcessusBpm, IReadOnlyList<ProcessusBpm>> PlusProfondsParBranche { get; }
 
-    /// <summary>Niveau maximal (0 = seulement la tête).</summary>
-    public int ProfondeurMax { get; }
-
-    public int Nombre => Tous.Count;
-
-    private ProcessusCompletBpm(ProcessusBpm tete, List<ProcessusBpm> ordre,
-                             Dictionary<long, List<ProcessusBpm>> enfants,
-                             Dictionary<long, int> niveau)
+    public ProcessusCompletBpm(IEnumerable<ProcessusBpm> processus)
     {
-        Tete = tete;
-        Tous = ordre;
-        _parId = ordre.ToDictionary(p => p.IdInstanceProcessus);
-        _enfants = enfants;
-        _niveau = niveau;
+        _parId = processus.ToDictionary(p => p.IdInstanceProcessus); // ArgumentException si id en double
+        _enfants = _parId.Values
+            .Where(p => p.IdInstanceProcessusParent != null)
+            .ToLookup(p => p.IdInstanceProcessusParent!.Value);
 
-        Feuilles = ordre.Where(p => !_enfants.ContainsKey(p.IdInstanceProcessus)).ToList();
-        ProfondeurMax = niveau.Values.Max();
-        PlusProfonds = ordre.Where(p => _niveau[p.IdInstanceProcessus] == ProfondeurMax).ToList();
-        PlusProfondsParBranche = Enfants(tete.IdInstanceProcessus)
-            .ToDictionary(racine => racine, racine => PlusProfondsSousArbre(racine.IdInstanceProcessus));
+        var orphelins = _parId.Values
+            .Where(p => p.IdInstanceProcessusParent is long idParent && !_parId.ContainsKey(idParent))
+            .Select(p => p.IdInstanceProcessus)
+            .ToList();
+        if (orphelins.Count > 0)
+            throw new InvalidOperationException($"Instance(s) orpheline(s) : {string.Join(", ", orphelins)}");
+
+        var tetes = _parId.Values.Where(p => p.IdInstanceProcessusParent == null).ToList();
+        if (tetes.Count != 1)
+            throw new InvalidOperationException($"Une seule chaîne attendue, {tetes.Count} tête(s) trouvée(s).");
+        Tete = tetes[0];
+
+        // Tout doit être atteignable depuis la tête (sinon : cycle détaché = 2e chaîne)
+        var atteints = 0;
+        for (var niveau = new List<ProcessusBpm> { Tete }; niveau.Count > 0; niveau = niveau.SelectMany(Enfants).ToList())
+            atteints += niveau.Count;
+        if (atteints != _parId.Count)
+            throw new InvalidOperationException("Instance(s) détachée(s) de la tête (cycle).");
+
+        Feuilles = _parId.Values.Where(p => !_enfants.Contains(p.IdInstanceProcessus)).ToList();
+        PlusProfondsParBranche = Enfants(Tete).ToDictionary(branche => branche, PlusProfonds);
     }
-
-    // ---------- Accès ----------
 
     public ProcessusBpm this[long idInstanceProcessus] => _parId[idInstanceProcessus];
 
-    public bool Contient(long idInstanceProcessus) => _parId.ContainsKey(idInstanceProcessus);
+    public IEnumerable<ProcessusBpm> Enfants(ProcessusBpm p) => _enfants[p.IdInstanceProcessus];
 
-    public bool TryGet(long idInstanceProcessus, out ProcessusBpm? processus) =>
-        _parId.TryGetValue(idInstanceProcessus, out processus);
+    public ProcessusBpm? Parent(ProcessusBpm p) =>
+        p.IdInstanceProcessusParent is long idParent ? _parId[idParent] : null;
 
-    public ProcessusBpm? Parent(long idInstanceProcessus)
+    /// <summary>Processus du niveau le plus bas sous p (p lui-même s'il n'a pas d'enfant).</summary>
+    public IReadOnlyList<ProcessusBpm> PlusProfonds(ProcessusBpm p)
     {
-        var p = _parId[idInstanceProcessus];
-        return p.IdInstanceProcessusParent is { } idParent && _parId.TryGetValue(idParent, out var parent)
-            ? parent
-            : null;
-    }
-
-    public IReadOnlyList<ProcessusBpm> Enfants(long idInstanceProcessus) =>
-        _enfants.TryGetValue(idInstanceProcessus, out var liste) ? liste : Array.Empty<ProcessusBpm>();
-
-    public int Niveau(long idInstanceProcessus) => _niveau[idInstanceProcessus];
-
-    /// <summary>Chemin tête → processus demandé.</summary>
-    public IReadOnlyList<ProcessusBpm> CheminDepuisTete(long idInstanceProcessus)
-    {
-        var chemin = new List<ProcessusBpm>();
-        ProcessusBpm? courant = _parId[idInstanceProcessus];
-        while (courant is not null)
+        var niveau = new List<ProcessusBpm> { p };
+        while (true)
         {
-            chemin.Add(courant);
-            courant = Parent(courant.IdInstanceProcessus);
+            var suivant = niveau.SelectMany(Enfants).ToList();
+            if (suivant.Count == 0) return niveau;
+            niveau = suivant;
         }
-        chemin.Reverse();
-        return chemin;
-    }
-
-    /// <summary>Tous les descendants d'un processus (sans lui-même).</summary>
-    public IEnumerable<ProcessusBpm> Descendants(long idInstanceProcessus)
-    {
-        var file = new Queue<ProcessusBpm>(Enfants(idInstanceProcessus));
-        while (file.Count > 0)
-        {
-            var p = file.Dequeue();
-            yield return p;
-            foreach (var e in Enfants(p.IdInstanceProcessus)) file.Enqueue(e);
-        }
-    }
-
-    /// <summary>
-    /// ProcessusBpm les plus profonds du sous-arbre d'un processus donné (lui-même s'il n'a pas d'enfant).
-    /// Utilisable pour n'importe quel nœud, pas seulement les enfants directs de la tête.
-    /// </summary>
-    public IReadOnlyList<ProcessusBpm> PlusProfondsSousArbre(long idInstanceProcessus)
-    {
-        var sousArbre = Descendants(idInstanceProcessus).Prepend(_parId[idInstanceProcessus]).ToList();
-        var max = sousArbre.Max(p => _niveau[p.IdInstanceProcessus]);
-        return sousArbre.Where(p => _niveau[p.IdInstanceProcessus] == max).ToList();
-    }
-
-    // ---------- Construction ----------
-
-    /// <summary>
-    /// Construit la chaîne à partir de la liste reçue (dans n'importe quel ordre).
-    /// La liste doit former UNE seule chaîne complète, sinon une exception est levée :
-    /// id en double, instance orpheline, aucune tête, plusieurs têtes ou cycle.
-    /// </summary>
-    public static ProcessusCompletBpm Construire(IEnumerable<ProcessusBpm> processus)
-    {
-        ArgumentNullException.ThrowIfNull(processus);
-
-        var parId = new Dictionary<long, ProcessusBpm>();
-        foreach (var p in processus)
-            if (!parId.TryAdd(p.IdInstanceProcessus, p))
-                throw new ArgumentException($"IdInstanceProcessus en double : {p.IdInstanceProcessus}");
-
-        if (parId.Count == 0)
-            throw new ArgumentException("La liste de processus est vide.");
-
-        var enfantsGlobal = new Dictionary<long, List<ProcessusBpm>>();
-        var tetes = new List<ProcessusBpm>();
-        var orphelins = new List<ProcessusBpm>();
-
-        foreach (var p in parId.Values)
-        {
-            if (p.IdInstanceProcessusParent is not { } idParent)
-            {
-                tetes.Add(p);                      // pas de parent : tête
-                continue;
-            }
-
-            if (!parId.ContainsKey(idParent))
-            {
-                orphelins.Add(p);                  // parent absent de la liste : orphelin
-                continue;
-            }
-
-            if (!enfantsGlobal.TryGetValue(idParent, out var liste))
-                enfantsGlobal[idParent] = liste = new List<ProcessusBpm>();
-            liste.Add(p);
-        }
-
-        if (orphelins.Count > 0)
-            throw new InvalidOperationException(
-                "Instance(s) orpheline(s), parent absent de la liste : " +
-                string.Join(", ", orphelins.Select(o =>
-                    $"{o.IdInstanceProcessus} (parent {o.IdInstanceProcessusParent})")));
-
-        if (tetes.Count == 0)
-            throw new InvalidOperationException("Aucune tête trouvée : la liste contient un cycle.");
-
-        if (tetes.Count > 1)
-            throw new InvalidOperationException(
-                $"{tetes.Count} chaînes trouvées, une seule attendue. Têtes : " +
-                string.Join(", ", tetes.Select(t => t.IdInstanceProcessus)));
-
-        var tete = tetes[0];
-        var ordre = new List<ProcessusBpm>();
-        var enfants = new Dictionary<long, List<ProcessusBpm>>();
-        var niveau = new Dictionary<long, int> { [tete.IdInstanceProcessus] = 0 };
-        var file = new Queue<ProcessusBpm>();
-        file.Enqueue(tete);
-
-        while (file.Count > 0)
-        {
-            var courant = file.Dequeue();
-            ordre.Add(courant);
-
-            if (enfantsGlobal.TryGetValue(courant.IdInstanceProcessus, out var liste))
-            {
-                enfants[courant.IdInstanceProcessus] = liste;
-                foreach (var e in liste)
-                {
-                    niveau[e.IdInstanceProcessus] = niveau[courant.IdInstanceProcessus] + 1;
-                    file.Enqueue(e);
-                }
-            }
-        }
-
-        // Une instance jamais atteinte depuis la tête fait forcément partie d'un cycle
-        // (ex. A parent de B, B parent de A) : elle forme une 2e « chaîne » détachée.
-        if (ordre.Count != parId.Count)
-        {
-            var horsChaine = parId.Keys.Except(ordre.Select(p => p.IdInstanceProcessus));
-            throw new InvalidOperationException(
-                "Instance(s) détachée(s) de la tête (cycle) : " + string.Join(", ", horsChaine));
-        }
-
-        return new ProcessusCompletBpm(tete, ordre, enfants, niveau);
     }
 }
