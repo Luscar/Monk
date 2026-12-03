@@ -3,16 +3,16 @@ using System.Collections.Generic;
 using System.Linq;
 
 // Adapte ce record à ta classe existante si tu en as déjà une.
-public sealed record Processus(string IdProcessus, string? IdProcessusParent, string IdCorrelation);
+public sealed record Processus(long IdInstanceProcessus, long? IdInstanceProcessusParent, string IdCorrelation);
 
 /// <summary>
 /// Une chaîne de processus reconstruite en arbre à partir d'une liste reçue dans n'importe quel ordre.
 /// </summary>
 public sealed class ProcessusComplet
 {
-    private readonly Dictionary<string, Processus> _parId;
-    private readonly Dictionary<string, List<Processus>> _enfants;
-    private readonly Dictionary<string, int> _niveau;
+    private readonly Dictionary<long, Processus> _parId;
+    private readonly Dictionary<long, List<Processus>> _enfants;
+    private readonly Dictionary<long, int> _niveau;
 
     /// <summary>Processus racine (sans parent, ou dont le parent n'est pas dans la liste).</summary>
     public Processus Tete { get; }
@@ -23,11 +23,17 @@ public sealed class ProcessusComplet
     /// <summary>Tous les processus de la chaîne, de la tête vers le bas (parcours en largeur).</summary>
     public IReadOnlyList<Processus> Tous { get; }
 
-    /// <summary>Processus sans enfant (le bas de chaque branche).</summary>
+    /// <summary>Processus sans enfant (le bas de chaque branche, quel que soit son niveau).</summary>
     public IReadOnlyList<Processus> Feuilles { get; }
 
-    /// <summary>Processus situés au niveau le plus profond de l'arbre.</summary>
+    /// <summary>Processus situés au niveau le plus profond de TOUT l'arbre.</summary>
     public IReadOnlyList<Processus> PlusProfonds { get; }
+
+    /// <summary>
+    /// Pour chaque branche (enfant direct de la tête), les processus du niveau le plus profond
+    /// de CETTE branche. Chaque branche a son propre niveau maximal.
+    /// </summary>
+    public IReadOnlyDictionary<Processus, IReadOnlyList<Processus>> PlusProfondsParBranche { get; }
 
     /// <summary>Niveau maximal (0 = seulement la tête).</summary>
     public int ProfondeurMax { get; }
@@ -35,66 +41,79 @@ public sealed class ProcessusComplet
     public int Nombre => Tous.Count;
 
     private ProcessusComplet(Processus tete, List<Processus> ordre,
-                             Dictionary<string, List<Processus>> enfants,
-                             Dictionary<string, int> niveau)
+                             Dictionary<long, List<Processus>> enfants,
+                             Dictionary<long, int> niveau)
     {
         Tete = tete;
         Tous = ordre;
-        _parId = ordre.ToDictionary(p => p.IdProcessus);
+        _parId = ordre.ToDictionary(p => p.IdInstanceProcessus);
         _enfants = enfants;
         _niveau = niveau;
 
-        Feuilles = ordre.Where(p => !_enfants.ContainsKey(p.IdProcessus)).ToList();
+        Feuilles = ordre.Where(p => !_enfants.ContainsKey(p.IdInstanceProcessus)).ToList();
         ProfondeurMax = niveau.Values.Max();
-        PlusProfonds = ordre.Where(p => _niveau[p.IdProcessus] == ProfondeurMax).ToList();
+        PlusProfonds = ordre.Where(p => _niveau[p.IdInstanceProcessus] == ProfondeurMax).ToList();
+        PlusProfondsParBranche = Enfants(tete.IdInstanceProcessus)
+            .ToDictionary(racine => racine, racine => PlusProfondsSousArbre(racine.IdInstanceProcessus));
     }
 
     // ---------- Accès ----------
 
-    public Processus this[string idProcessus] => _parId[idProcessus];
+    public Processus this[long idInstanceProcessus] => _parId[idInstanceProcessus];
 
-    public bool Contient(string idProcessus) => _parId.ContainsKey(idProcessus);
+    public bool Contient(long idInstanceProcessus) => _parId.ContainsKey(idInstanceProcessus);
 
-    public bool TryGet(string idProcessus, out Processus? processus) =>
-        _parId.TryGetValue(idProcessus, out processus);
+    public bool TryGet(long idInstanceProcessus, out Processus? processus) =>
+        _parId.TryGetValue(idInstanceProcessus, out processus);
 
-    public Processus? Parent(string idProcessus)
+    public Processus? Parent(long idInstanceProcessus)
     {
-        var p = _parId[idProcessus];
-        return p.IdProcessusParent is { } idParent && _parId.TryGetValue(idParent, out var parent)
+        var p = _parId[idInstanceProcessus];
+        return p.IdInstanceProcessusParent is { } idParent && _parId.TryGetValue(idParent, out var parent)
             ? parent
             : null;
     }
 
-    public IReadOnlyList<Processus> Enfants(string idProcessus) =>
-        _enfants.TryGetValue(idProcessus, out var liste) ? liste : Array.Empty<Processus>();
+    public IReadOnlyList<Processus> Enfants(long idInstanceProcessus) =>
+        _enfants.TryGetValue(idInstanceProcessus, out var liste) ? liste : Array.Empty<Processus>();
 
-    public int Niveau(string idProcessus) => _niveau[idProcessus];
+    public int Niveau(long idInstanceProcessus) => _niveau[idInstanceProcessus];
 
     /// <summary>Chemin tête → processus demandé.</summary>
-    public IReadOnlyList<Processus> CheminDepuisTete(string idProcessus)
+    public IReadOnlyList<Processus> CheminDepuisTete(long idInstanceProcessus)
     {
         var chemin = new List<Processus>();
-        Processus? courant = _parId[idProcessus];
+        Processus? courant = _parId[idInstanceProcessus];
         while (courant is not null)
         {
             chemin.Add(courant);
-            courant = Parent(courant.IdProcessus);
+            courant = Parent(courant.IdInstanceProcessus);
         }
         chemin.Reverse();
         return chemin;
     }
 
     /// <summary>Tous les descendants d'un processus (sans lui-même).</summary>
-    public IEnumerable<Processus> Descendants(string idProcessus)
+    public IEnumerable<Processus> Descendants(long idInstanceProcessus)
     {
-        var file = new Queue<Processus>(Enfants(idProcessus));
+        var file = new Queue<Processus>(Enfants(idInstanceProcessus));
         while (file.Count > 0)
         {
             var p = file.Dequeue();
             yield return p;
-            foreach (var e in Enfants(p.IdProcessus)) file.Enqueue(e);
+            foreach (var e in Enfants(p.IdInstanceProcessus)) file.Enqueue(e);
         }
+    }
+
+    /// <summary>
+    /// Processus les plus profonds du sous-arbre d'un processus donné (lui-même s'il n'a pas d'enfant).
+    /// Utilisable pour n'importe quel nœud, pas seulement les enfants directs de la tête.
+    /// </summary>
+    public IReadOnlyList<Processus> PlusProfondsSousArbre(long idInstanceProcessus)
+    {
+        var sousArbre = Descendants(idInstanceProcessus).Prepend(_parId[idInstanceProcessus]).ToList();
+        var max = sousArbre.Max(p => _niveau[p.IdInstanceProcessus]);
+        return sousArbre.Where(p => _niveau[p.IdInstanceProcessus] == max).ToList();
     }
 
     // ---------- Construction ----------
@@ -112,25 +131,28 @@ public sealed class ProcessusComplet
     /// <summary>Reconstruit toutes les chaînes présentes dans la liste (une par tête).</summary>
     public static IReadOnlyList<ProcessusComplet> Regrouper(IEnumerable<Processus> processus)
     {
-        var parId = new Dictionary<string, Processus>();
+        var parId = new Dictionary<long, Processus>();
         foreach (var p in processus)
-            if (!parId.TryAdd(p.IdProcessus, p))
-                throw new ArgumentException($"IdProcessus en double : {p.IdProcessus}");
+            if (!parId.TryAdd(p.IdInstanceProcessus, p))
+                throw new ArgumentException($"IdInstanceProcessus en double : {p.IdInstanceProcessus}");
 
-        var enfantsGlobal = new Dictionary<string, List<Processus>>();
+        var enfantsGlobal = new Dictionary<long, List<Processus>>();
         var tetes = new List<Processus>();
 
         foreach (var p in parId.Values)
         {
-            var idParent = p.IdProcessusParent;
-            if (string.IsNullOrWhiteSpace(idParent) || !parId.ContainsKey(idParent))
-                tetes.Add(p);
-            else
+            // Tête : pas de parent, ou parent absent de la liste reçue.
+            // Si ta source met 0 au lieu de null pour « pas de parent », 0 n'existera pas
+            // dans la liste et sera donc aussi traité comme une tête.
+            if (p.IdInstanceProcessusParent is not { } idParent || !parId.ContainsKey(idParent))
             {
-                if (!enfantsGlobal.TryGetValue(idParent, out var liste))
-                    enfantsGlobal[idParent] = liste = new List<Processus>();
-                liste.Add(p);
+                tetes.Add(p);
+                continue;
             }
+
+            if (!enfantsGlobal.TryGetValue(idParent, out var liste))
+                enfantsGlobal[idParent] = liste = new List<Processus>();
+            liste.Add(p);
         }
 
         var resultat = new List<ProcessusComplet>();
@@ -139,8 +161,8 @@ public sealed class ProcessusComplet
         foreach (var tete in tetes)
         {
             var ordre = new List<Processus>();
-            var enfants = new Dictionary<string, List<Processus>>();
-            var niveau = new Dictionary<string, int> { [tete.IdProcessus] = 0 };
+            var enfants = new Dictionary<long, List<Processus>>();
+            var niveau = new Dictionary<long, int> { [tete.IdInstanceProcessus] = 0 };
             var file = new Queue<Processus>();
             file.Enqueue(tete);
 
@@ -149,12 +171,12 @@ public sealed class ProcessusComplet
                 var courant = file.Dequeue();
                 ordre.Add(courant);
 
-                if (enfantsGlobal.TryGetValue(courant.IdProcessus, out var liste))
+                if (enfantsGlobal.TryGetValue(courant.IdInstanceProcessus, out var liste))
                 {
-                    enfants[courant.IdProcessus] = liste;
+                    enfants[courant.IdInstanceProcessus] = liste;
                     foreach (var e in liste)
                     {
-                        niveau[e.IdProcessus] = niveau[courant.IdProcessus] + 1;
+                        niveau[e.IdInstanceProcessus] = niveau[courant.IdInstanceProcessus] + 1;
                         file.Enqueue(e);
                     }
                 }
