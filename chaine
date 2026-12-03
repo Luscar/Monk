@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+// Adapte ce record à ta classe existante si tu en as déjà une.
+public sealed record Processus(string IdProcessus, string? IdProcessusParent, string IdCorrelation);
+
+/// <summary>
+/// Une chaîne de processus reconstruite en arbre à partir d'une liste reçue dans n'importe quel ordre.
+/// </summary>
+public sealed class ProcessusComplet
+{
+    private readonly Dictionary<string, Processus> _parId;
+    private readonly Dictionary<string, List<Processus>> _enfants;
+    private readonly Dictionary<string, int> _niveau;
+
+    /// <summary>Processus racine (sans parent, ou dont le parent n'est pas dans la liste).</summary>
+    public Processus Tete { get; }
+
+    /// <summary>Id de corrélation de la chaîne (celui de la tête ; les autres le partagent ou commencent par lui).</summary>
+    public string IdCorrelation => Tete.IdCorrelation;
+
+    /// <summary>Tous les processus de la chaîne, de la tête vers le bas (parcours en largeur).</summary>
+    public IReadOnlyList<Processus> Tous { get; }
+
+    /// <summary>Processus sans enfant (le bas de chaque branche).</summary>
+    public IReadOnlyList<Processus> Feuilles { get; }
+
+    /// <summary>Processus situés au niveau le plus profond de l'arbre.</summary>
+    public IReadOnlyList<Processus> PlusProfonds { get; }
+
+    /// <summary>Niveau maximal (0 = seulement la tête).</summary>
+    public int ProfondeurMax { get; }
+
+    public int Nombre => Tous.Count;
+
+    private ProcessusComplet(Processus tete, List<Processus> ordre,
+                             Dictionary<string, List<Processus>> enfants,
+                             Dictionary<string, int> niveau)
+    {
+        Tete = tete;
+        Tous = ordre;
+        _parId = ordre.ToDictionary(p => p.IdProcessus);
+        _enfants = enfants;
+        _niveau = niveau;
+
+        Feuilles = ordre.Where(p => !_enfants.ContainsKey(p.IdProcessus)).ToList();
+        ProfondeurMax = niveau.Values.Max();
+        PlusProfonds = ordre.Where(p => _niveau[p.IdProcessus] == ProfondeurMax).ToList();
+    }
+
+    // ---------- Accès ----------
+
+    public Processus this[string idProcessus] => _parId[idProcessus];
+
+    public bool Contient(string idProcessus) => _parId.ContainsKey(idProcessus);
+
+    public bool TryGet(string idProcessus, out Processus? processus) =>
+        _parId.TryGetValue(idProcessus, out processus);
+
+    public Processus? Parent(string idProcessus)
+    {
+        var p = _parId[idProcessus];
+        return p.IdProcessusParent is { } idParent && _parId.TryGetValue(idParent, out var parent)
+            ? parent
+            : null;
+    }
+
+    public IReadOnlyList<Processus> Enfants(string idProcessus) =>
+        _enfants.TryGetValue(idProcessus, out var liste) ? liste : Array.Empty<Processus>();
+
+    public int Niveau(string idProcessus) => _niveau[idProcessus];
+
+    /// <summary>Chemin tête → processus demandé.</summary>
+    public IReadOnlyList<Processus> CheminDepuisTete(string idProcessus)
+    {
+        var chemin = new List<Processus>();
+        Processus? courant = _parId[idProcessus];
+        while (courant is not null)
+        {
+            chemin.Add(courant);
+            courant = Parent(courant.IdProcessus);
+        }
+        chemin.Reverse();
+        return chemin;
+    }
+
+    /// <summary>Tous les descendants d'un processus (sans lui-même).</summary>
+    public IEnumerable<Processus> Descendants(string idProcessus)
+    {
+        var file = new Queue<Processus>(Enfants(idProcessus));
+        while (file.Count > 0)
+        {
+            var p = file.Dequeue();
+            yield return p;
+            foreach (var e in Enfants(p.IdProcessus)) file.Enqueue(e);
+        }
+    }
+
+    // ---------- Construction ----------
+
+    /// <summary>Construit la chaîne quand la liste en contient exactement une.</summary>
+    public static ProcessusComplet Construire(IEnumerable<Processus> processus)
+    {
+        var chaines = Regrouper(processus);
+        return chaines.Count == 1
+            ? chaines[0]
+            : throw new InvalidOperationException(
+                $"Une seule chaîne attendue, {chaines.Count} trouvée(s).");
+    }
+
+    /// <summary>Reconstruit toutes les chaînes présentes dans la liste (une par tête).</summary>
+    public static IReadOnlyList<ProcessusComplet> Regrouper(IEnumerable<Processus> processus)
+    {
+        var parId = new Dictionary<string, Processus>();
+        foreach (var p in processus)
+            if (!parId.TryAdd(p.IdProcessus, p))
+                throw new ArgumentException($"IdProcessus en double : {p.IdProcessus}");
+
+        var enfantsGlobal = new Dictionary<string, List<Processus>>();
+        var tetes = new List<Processus>();
+
+        foreach (var p in parId.Values)
+        {
+            var idParent = p.IdProcessusParent;
+            if (string.IsNullOrWhiteSpace(idParent) || !parId.ContainsKey(idParent))
+                tetes.Add(p);
+            else
+            {
+                if (!enfantsGlobal.TryGetValue(idParent, out var liste))
+                    enfantsGlobal[idParent] = liste = new List<Processus>();
+                liste.Add(p);
+            }
+        }
+
+        var resultat = new List<ProcessusComplet>();
+        var visites = 0;
+
+        foreach (var tete in tetes)
+        {
+            var ordre = new List<Processus>();
+            var enfants = new Dictionary<string, List<Processus>>();
+            var niveau = new Dictionary<string, int> { [tete.IdProcessus] = 0 };
+            var file = new Queue<Processus>();
+            file.Enqueue(tete);
+
+            while (file.Count > 0)
+            {
+                var courant = file.Dequeue();
+                ordre.Add(courant);
+
+                if (enfantsGlobal.TryGetValue(courant.IdProcessus, out var liste))
+                {
+                    enfants[courant.IdProcessus] = liste;
+                    foreach (var e in liste)
+                    {
+                        niveau[e.IdProcessus] = niveau[courant.IdProcessus] + 1;
+                        file.Enqueue(e);
+                    }
+                }
+            }
+
+            visites += ordre.Count;
+            resultat.Add(new ProcessusComplet(tete, ordre, enfants, niveau));
+        }
+
+        // Un processus jamais atteint depuis une tête fait forcément partie d'un cycle.
+        if (visites != parId.Count)
+            throw new InvalidOperationException(
+                $"Cycle détecté : {parId.Count - visites} processus inaccessibles depuis une tête.");
+
+        return resultat;
+    }
+}
